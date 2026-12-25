@@ -319,6 +319,41 @@ def test_a_symlinked_test_file_gets_no_write_outside_the_clone(tmp_path: Path) -
     assert rows[0]["reason"] == "test_calc.py is outside the clone on the parent"
 
 
+def test_a_link_out_of_the_clone_stops_every_write_of_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo = new_repo(tmp_path)
+    (repo / "tests_b").symlink_to(outside)
+    commit(repo, "chore: tests_b is a link to a folder outside the repo", {})
+    (repo / "tests_b").unlink()
+    sha = commit(
+        repo,
+        "fix(calc): add adds",
+        {
+            "calc.py": "def add(a, b):\n    return a + b\n",
+            "test_a.py": TEST_ADD,
+            "tests_b/test_calc.py": TEST_ADD,
+        },
+    )
+    written = []
+    drop = fix_replay.Scratch.drop
+
+    def drop_and_look(self: fix_replay.Scratch, path: Path) -> None:
+        written.append((path / "test_a.py").exists())
+        drop(self, path)
+
+    monkeypatch.setattr(fix_replay.Scratch, "drop", drop_and_look)
+
+    rows, _ = fix_replay.run(repo, None, None, 60)
+
+    assert kinds(rows) == {sha: "error"}
+    assert rows[0]["reason"] == "tests_b/test_calc.py is outside the clone on the parent"
+    assert list(outside.iterdir()) == []
+    assert written == [False]  # the first file, which is inside the clone, was not written either
+
+
 UNITTEST_ADD = (
     "import unittest\n\nfrom calc import add\n\n\n"
     "class TestAdd(unittest.TestCase):\n"

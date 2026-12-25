@@ -92,7 +92,7 @@ The exit code is 0 when the run finished, whatever the rows say, and 2 when the 
 1. `git log --no-merges` lists the commits, and the subject decides: `fix:`, `fix(scope):`, `fix!:`.
 2. The files of each commit are sorted. A test file is under a `tests` folder, or its name starts with `test_`, ends with `_test.py`, or has `.test.` before the extension. A code file has one of these extensions and is not a test file: `.py .js .ts .tsx .jsx .mjs .sh .rs .go .rb .c .cpp`. Deleted files do not count.
 3. The repo is cloned once with `git clone --shared --no-checkout` into a folder under `/var/tmp`. Your repo is only read: its work tree, refs and worktree list stay as they were.
-4. The clone is checked out at the parent, the fix's version of the test files is written into it, and the runner runs those files. Exit code 1 or 2 counts as red. Before each write the path is resolved: when a link in the parent's tree (a `tests` folder or a test file that is a symlink) leads outside the clone, nothing is written or run for that commit and the row is `error` with the reason `PATH is outside the clone on the parent`.
+4. The clone is checked out at the parent, the fix's version of the test files is written into it, and the runner runs those files. Exit code 1 or 2 counts as red. Before the first write the path of every test file is resolved: when a link in the parent's tree (a `tests` folder or a test file that is a symlink) leads outside the clone, nothing is written or run for that commit and the row is `error` with the reason `PATH is outside the clone on the parent`.
 5. The clone is checked out at the fix and the same files run again. Exit code 0 counts as green.
 6. The clone is removed at the end, also after an error, Ctrl-C or SIGTERM.
 
@@ -118,7 +118,7 @@ With `--runner pytest` the command is `python3 -m pytest -q -x -p no:cacheprovid
 bash scripts/check.sh
 ```
 
-The gate runs 13 tests on throwaway git repos. See [CONTRIBUTING.md](CONTRIBUTING.md).
+The gate runs 14 tests on throwaway git repos. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

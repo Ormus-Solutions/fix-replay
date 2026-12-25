@@ -6,7 +6,7 @@
 bash scripts/check.sh
 ```
 
-It runs the 13 tests in `tests/test_fix_replay.py` with pytest (`python3 -m pytest` when your Python has pytest, else `uvx --with pytest`). Each test builds a small git repo in a temporary folder and runs `fix-replay` on it. A change is ready when the gate is green.
+It runs the 14 tests in `tests/test_fix_replay.py` with pytest (`python3 -m pytest` when your Python has pytest, else `uvx --with pytest`). Each test builds a small git repo in a temporary folder and runs `fix-replay` on it. A change is ready when the gate is green.
 
 ## Rules for a change
 

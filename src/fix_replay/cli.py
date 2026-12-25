@@ -212,11 +212,13 @@ def replay(repo: Path, sha: str, subject: str, runner: str, timeout: float, wts:
     parent_wt = wts.add(parents[0])
     try:
         root = parent_wt.resolve()
+        # a link in the parent's tree (the folder, or the file itself) can point out of the clone:
+        # check every destination before the first write
+        for p in py_tests:
+            if not (parent_wt / p).resolve().is_relative_to(root):
+                return {**row, "kind": "error", "reason": f"{p} is outside the clone on the parent"}
         for p in py_tests:
             dest = parent_wt / p
-            # a link in the parent's tree (the folder, or the file itself) can point out of the clone
-            if not dest.resolve().is_relative_to(root):
-                return {**row, "kind": "error", "reason": f"{p} is outside the clone on the parent"}
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(show_blob(repo, sha, p))
         rc = run_limited(cmd, parent_wt, timeout)
