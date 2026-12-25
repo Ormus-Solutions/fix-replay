@@ -2,10 +2,18 @@
 
 Does each fix commit carry a test that fails without it? `fix-replay` takes every commit whose subject starts with `fix:` or `fix(scope):`, runs the tests that commit adds or changes against the commit's parent, where they must fail, and then against the fix, where they must pass.
 
+It is for a maintainer or a reviewer of a Python repo who wants to know which of its bug fixes have a test that would have caught the bug.
+
 ## Install
 
 ```bash
 uvx --from git+https://github.com/Ormus-Solutions/fix-replay fix-replay path/to/repo
+```
+
+That line needs [uv](https://docs.astral.sh/uv/) and runs the program without installing it. To keep the `fix-replay` command that the examples below use:
+
+```bash
+uv tool install git+https://github.com/Ormus-Solutions/fix-replay
 ```
 
 It needs `git` and Python 3.11 or later, and has no dependencies outside the standard library. The program is one file, so this works from a clone too:
@@ -97,6 +105,7 @@ With `--runner pytest` the command is `python3 -m pytest -q -x -p no:cacheprovid
 - It runs the tests of the repo you point it at. Use it on a repo whose code you trust.
 - Only Python test files are run. A fix whose tests are in another language gets an `error` row with the reason `no python test file`. Runners for other languages (jest, go test, cargo) are later work.
 - The tests run in the environment of `fix-replay`, not in the project's own. Started with `uvx`, that environment has pytest and nothing else, so a test that imports a package the project depends on fails on both sides and the row says `not green`. For such a project, run `src/fix_replay/cli.py` with the project's own Python.
+- The pytest runner needs pytest in the Python that runs `fix-replay`, or `uvx` on the `PATH`. With neither, each fix that has a test gets an `error` row with the reason `runner rc -1 on the parent`.
 - A fix commit is found by its subject. A repo that does not write `fix:` subjects gets no rows.
 - Only the first parent of a commit is used, and merge commits are left out.
 - With `--runner unittest`, a test file written as plain pytest functions holds no unittest tests. Python 3.12 and later exit with code 5 and the row is `error`; Python 3.11 exits with 0 and the row is `not red`.
@@ -110,6 +119,10 @@ bash scripts/check.sh
 ```
 
 The gate runs 10 tests on throwaway git repos. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Security
+
+`fix-replay` runs the tests of the repo it is pointed at. See [SECURITY.md](SECURITY.md) for what that means and how to report a problem.
 
 ## License
 
