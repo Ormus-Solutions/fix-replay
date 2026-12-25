@@ -215,12 +215,23 @@ def replay(repo: Path, sha: str, subject: str, runner: str, timeout: float, wts:
         # a link in the parent's tree (the folder, or the file itself) can point out of the clone:
         # check every destination before the first write
         for p in py_tests:
-            if not (parent_wt / p).resolve().is_relative_to(root):
+            try:
+                inside = (parent_wt / p).resolve().is_relative_to(root)
+            except (OSError, RuntimeError):  # a link loop; Python 3.12 and earlier: RuntimeError
+                why = f"cannot write {p} on the parent: link loop"
+                return {**row, "kind": "error", "reason": why}
+            if not inside:
                 return {**row, "kind": "error", "reason": f"{p} is outside the clone on the parent"}
         for p in py_tests:
             dest = parent_wt / p
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(show_blob(repo, sha, p))
+            blob = show_blob(repo, sha, p)
+            try:
+                # the parent can have a file where the fix has a folder, or the reverse
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(blob)
+            except OSError as e:
+                why = f"cannot write {p} on the parent: {e.strerror}"
+                return {**row, "kind": "error", "reason": why}
         rc = run_limited(cmd, parent_wt, timeout)
     finally:
         wts.drop(parent_wt)
