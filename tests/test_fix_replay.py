@@ -395,3 +395,68 @@ def test_cli_refuses_an_unknown_runner(tmp_path: Path) -> None:
     )
     assert p.returncode == 2
     assert "invalid choice" in p.stderr
+
+
+def a_plain_file_named_tests(repo: Path) -> None:
+    (repo / "tests").write_text("not a folder\n")
+
+
+def a_folder_at_the_test_file_path(repo: Path) -> None:
+    (repo / "tests/test_ok.py").mkdir(parents=True)
+    (repo / "tests/test_ok.py/keep").write_text("x\n")
+
+
+def a_link_loop_named_tests(repo: Path) -> None:
+    os.symlink("tests", repo / "tests")
+
+
+def test_a_path_the_parent_cannot_hold_is_an_error_row_and_the_run_goes_on(
+    tmp_path: Path,
+) -> None:
+    for n, block in enumerate(
+        (a_plain_file_named_tests, a_folder_at_the_test_file_path, a_link_loop_named_tests)
+    ):
+        (tmp_path / str(n)).mkdir()
+        repo = new_repo(tmp_path / str(n))
+        older = commit(
+            repo,
+            "fix(calc): add adds",
+            {"calc.py": "def add(a, b):\n    return a + b\n", "test_calc.py": TEST_ADD},
+        )
+        block(repo)
+        commit(repo, "chore: the test file's path is taken on the parent", {})
+        git(repo, "rm", "-r", "-q", "tests")
+        sha = commit(
+            repo,
+            "fix(ok): a test where the parent has something else",
+            {"ok.py": "X = 2\n", "tests/test_ok.py": "def test_true():\n    assert True\n"},
+        )
+
+        rows, _ = fix_replay.run(repo, None, None, 60)
+
+        assert kinds(rows) == {sha: "error", older: "replayed"}, block.__name__
+        assert rows[0]["reason"].startswith("cannot write tests/test_ok.py on the parent: ")
+        assert "/var/tmp" not in rows[0]["reason"]
+
+
+def test_a_test_file_name_that_git_quotes_is_replayed(tmp_path: Path) -> None:
+    for n, name in enumerate(
+        (
+            "tests/test_calc\u00e9.py",
+            "tests/test ca lc.py",
+            'tests/test_ca"lc.py',
+            "tests/test_ca\\lc.py",
+        )
+    ):
+        (tmp_path / str(n)).mkdir()
+        repo = new_repo(tmp_path / str(n))
+        sha = commit(
+            repo,
+            "fix(calc): add adds",
+            {"calc.py": "def add(a, b):\n    return a + b\n", name: TEST_ADD},
+        )
+
+        assert ("A", name) in fix_replay.changed_files(repo, git(repo, "rev-parse", "HEAD"))
+        rows, _ = fix_replay.run(repo, None, None, 60)
+        assert rows[0]["reason"] == ""
+        assert kinds(rows) == {sha: "replayed"}, name

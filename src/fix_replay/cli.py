@@ -76,13 +76,16 @@ def fix_commits(repo: Path, since: str | None, limit: int | None) -> list[tuple[
 
 
 def changed_files(repo: Path, sha: str) -> list[tuple[str, str]]:
-    out = git(repo, "show", "--no-renames", "--name-status", "--format=", sha)
-    files = []
-    for line in out.splitlines():
-        status, _, path = line.partition("\t")
-        if status and path:
-            files.append((status[0], path))
-    return files
+    # -z: git gives each path as it is. Without it a name with a non-ASCII letter, a double quote
+    # or a backslash comes quoted, and no file of that name exists.
+    p = subprocess.run(
+        ["git", "-C", str(repo), "show", "--no-renames", "--name-status", "-z", "--format=", sha],
+        capture_output=True,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(f"git show: {os.fsdecode(p.stderr).strip()[:200]}")
+    fields = os.fsdecode(p.stdout).split("\0")
+    return [(status[0], path) for status, path in zip(fields[::2], fields[1::2]) if status and path]
 
 
 def command(runner: str, files: list[str]) -> list[str]:
@@ -215,12 +218,23 @@ def replay(repo: Path, sha: str, subject: str, runner: str, timeout: float, wts:
         # a link in the parent's tree (the folder, or the file itself) can point out of the clone:
         # check every destination before the first write
         for p in py_tests:
-            if not (parent_wt / p).resolve().is_relative_to(root):
+            try:
+                inside = (parent_wt / p).resolve().is_relative_to(root)
+            except (OSError, RuntimeError):  # a link loop; Python 3.12 and earlier: RuntimeError
+                why = f"cannot write {p} on the parent: link loop"
+                return {**row, "kind": "error", "reason": why}
+            if not inside:
                 return {**row, "kind": "error", "reason": f"{p} is outside the clone on the parent"}
         for p in py_tests:
             dest = parent_wt / p
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(show_blob(repo, sha, p))
+            blob = show_blob(repo, sha, p)
+            try:
+                # the parent can have a file where the fix has a folder, or the reverse
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(blob)
+            except OSError as e:
+                why = f"cannot write {p} on the parent: {e.strerror}"
+                return {**row, "kind": "error", "reason": why}
         rc = run_limited(cmd, parent_wt, timeout)
     finally:
         wts.drop(parent_wt)
