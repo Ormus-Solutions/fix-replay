@@ -71,7 +71,7 @@ $ fix-replay calc --json --limit 1
 | `no test` | The fix changed code, and no test file. |
 | `not red` | The tests pass on the parent. They do not catch the bug. |
 | `not green` | The tests fail on the parent and on the fix too. |
-| `error` | The tests could not be run. The row gives the reason: a timeout, a root commit, no Python test file, or a runner exit code that is not a test failure. |
+| `error` | The tests could not be run. The row gives the reason: a timeout, a root commit, no Python test file, a test file whose path leads outside the clone, or a runner exit code that is not a test failure. |
 
 A fix commit that changes no code file (docs only, for example) gets no row and is not counted.
 
@@ -92,11 +92,11 @@ The exit code is 0 when the run finished, whatever the rows say, and 2 when the 
 1. `git log --no-merges` lists the commits, and the subject decides: `fix:`, `fix(scope):`, `fix!:`.
 2. The files of each commit are sorted. A test file is under a `tests` folder, or its name starts with `test_`, ends with `_test.py`, or has `.test.` before the extension. A code file has one of these extensions and is not a test file: `.py .js .ts .tsx .jsx .mjs .sh .rs .go .rb .c .cpp`. Deleted files do not count.
 3. The repo is cloned once with `git clone --shared --no-checkout` into a folder under `/var/tmp`. Your repo is only read: its work tree, refs and worktree list stay as they were.
-4. The clone is checked out at the parent, the fix's version of the test files is written into it, and the runner runs those files. Exit code 1 or 2 counts as red.
+4. The clone is checked out at the parent, the fix's version of the test files is written into it, and the runner runs those files. Exit code 1 or 2 counts as red. Before each write the path is resolved: when a link in the parent's tree (a `tests` folder or a test file that is a symlink) leads outside the clone, nothing is written or run for that commit and the row is `error` with the reason `PATH is outside the clone on the parent`.
 5. The clone is checked out at the fix and the same files run again. Exit code 0 counts as green.
 6. The clone is removed at the end, also after an error, Ctrl-C or SIGTERM.
 
-Each test run has its own process group. The whole group is killed at the timeout and when `fix-replay` exits. On Linux the kernel also kills it when `fix-replay` itself is killed with SIGKILL; in that one case the clone folder `/var/tmp/fix-replay-*` stays behind.
+Each test run has its own process group, led by a small guard process that starts the runner. The whole group is killed at the timeout and when `fix-replay` exits. When `fix-replay` itself is killed with SIGKILL, the guard sees it and kills the group, also when the runner is `uvx` and pytest is a child of `uv`; in that one case the clone folder `/var/tmp/fix-replay-*` stays behind. A process that a test moved out of the group (with `setsid`, for example) is not reached by any of these kills.
 
 With `--runner pytest` the command is `python3 -m pytest -q -x -p no:cacheprovider FILES`, run by the Python that runs `fix-replay` when that Python has pytest, and by `uvx --with pytest python3 -m pytest` when it does not. With `--runner unittest` it is `python3 -m unittest FILES`.
 
@@ -118,7 +118,7 @@ With `--runner pytest` the command is `python3 -m pytest -q -x -p no:cacheprovid
 bash scripts/check.sh
 ```
 
-The gate runs 10 tests on throwaway git repos. See [CONTRIBUTING.md](CONTRIBUTING.md).
+The gate runs 13 tests on throwaway git repos. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

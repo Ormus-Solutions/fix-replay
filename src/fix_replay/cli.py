@@ -10,8 +10,11 @@ on the fix too), error (could not run, with the reason).
 
 Read only on REPO: it works in one throwaway `git clone --shared --no-checkout` under /var/tmp
 (removed after, also on error, Ctrl-C and SIGTERM), so REPO's own worktree list, refs and files
-are never touched. Each test run is killed with its process group at the timeout, on this
-program's own exit, and (Linux) when this program is killed outright. It reads no secrets and sends nothing.
+are never touched. A test file whose path leads out of the clone through a link is not written:
+the row is an error. Each test run has its own process group, led by a guard process. The group
+is killed at the timeout, on this program's own exit, and by the guard when this program is
+killed outright (SIGKILL); a process that left the group (setsid) is not reached. It reads no
+secrets and sends nothing.
 Usage: `fix-replay REPO [--json] [--since REF] [--limit N] [--timeout S]
 [--runner pytest|unittest]`. This file also runs alone: `python3 -I cli.py REPO`. The runner is pytest (`python3 -m pytest`
 when this Python has pytest, else `uvx --with pytest python3 -m pytest`), or `python3 -m unittest`
@@ -93,30 +96,48 @@ def command(runner: str, files: list[str]) -> list[str]:
     return [sys.executable, "-m", "pytest", *flags]
 
 
-def _die_with_parent() -> None:
-    """Child side, Linux: the kernel SIGKILLs this run if the parent dies, even by SIGKILL."""
-    with contextlib.suppress(Exception):
-        import ctypes
+# The guard of one test run: it leads the run's process group and starts the runner in it. The
+# pipe at FD ends when this program is gone, however it went, also by SIGKILL; the guard then
+# kills the whole group: the runner, what the runner started (uvx starts Python), and itself.
+GUARD = """
+import os, signal, subprocess, sys, threading
 
-        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+def watch(fd):
+    os.read(fd, 1)
+    os.killpg(0, signal.SIGKILL)
+
+threading.Thread(target=watch, args=(int(sys.argv[1]),), daemon=True).start()
+try:
+    rc = subprocess.call(sys.argv[2:])
+except OSError:
+    rc = 127
+sys.exit(rc if rc >= 0 else 128 - rc)
+"""
 
 
 def run_limited(cmd: list[str], cwd: Path, timeout: float) -> int | None:
-    """Run cmd in its own process group; at the timeout kill the whole group. None = timeout."""
+    """Run cmd under a guard in its own process group; at the timeout kill the whole group, and
+    the guard kills it when this program dies. None = timeout, -1 = cmd[0] not found."""
+    if shutil.which(cmd[0]) is None:
+        return -1
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("PYTHONPATH", None)
+    alive, hold = os.pipe()  # only this program holds `hold`: it closes when this program ends
     try:
         proc = subprocess.Popen(
-            cmd,
+            [sys.executable, "-I", "-c", GUARD, str(alive), *cmd],
             cwd=cwd,
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            preexec_fn=_die_with_parent,
+            pass_fds=(alive,),
         )
     except OSError:
+        os.close(hold)
         return -1
+    finally:
+        os.close(alive)
     try:
         return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -125,6 +146,8 @@ def run_limited(cmd: list[str], cwd: Path, timeout: float) -> int | None:
     except BaseException:
         _kill(proc)
         raise
+    finally:
+        os.close(hold)
 
 
 def _kill(proc: subprocess.Popen) -> None:
@@ -188,8 +211,12 @@ def replay(repo: Path, sha: str, subject: str, runner: str, timeout: float, wts:
     cmd = command(runner, py_tests)
     parent_wt = wts.add(parents[0])
     try:
+        root = parent_wt.resolve()
         for p in py_tests:
             dest = parent_wt / p
+            # a link in the parent's tree (the folder, or the file itself) can point out of the clone
+            if not dest.resolve().is_relative_to(root):
+                return {**row, "kind": "error", "reason": f"{p} is outside the clone on the parent"}
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(show_blob(repo, sha, p))
         rc = run_limited(cmd, parent_wt, timeout)

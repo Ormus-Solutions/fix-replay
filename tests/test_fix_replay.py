@@ -4,7 +4,9 @@ under test is left as it was (HEAD, branch, status, worktree list with its pruna
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -209,6 +211,112 @@ def test_killing_the_probe_kills_the_test_run(tmp_path: Path) -> None:
         # a kill leaves only the throwaway clone folder; remove it here
         if cwd.startswith("/var/tmp/fix-replay-"):
             shutil.rmtree(Path(cwd).parent, ignore_errors=True)
+
+
+UVX_STAND_IN = """#!/bin/sh
+# A stand-in for uvx: like uv, it starts the runner as a child and waits for it.
+shift 3
+"$FIX_REPLAY_TEST_PYTHON" "$@"
+exit $?
+"""
+
+
+def test_killing_the_probe_kills_a_run_behind_a_uvx_runner(tmp_path: Path) -> None:
+    repo = new_repo(tmp_path)
+    marker = tmp_path / "marker.txt"
+    hang = (
+        "import os, time\n\n\ndef test_hang():\n"
+        f"    open({str(marker)!r}, 'w').write(f'{{os.getpid()}} {{os.getppid()}} {{os.getcwd()}}')\n"
+        "    time.sleep(120)\n"
+    )
+    commit(repo, "fix: hangs", {"ok.py": "X = 2\n", "tests/test_hang.py": hang})
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uvx").write_text(UVX_STAND_IN)
+    (bin_dir / "uvx").chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FIX_REPLAY_TEST_PYTHON": sys.executable,
+    }
+    # -S: this Python finds no pytest, so the runner is `uvx --with pytest python3 -m pytest`
+    probe = subprocess.Popen(
+        [sys.executable, "-I", "-S", str(CLI), str(repo)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pid, cwd = 0, ""
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not (marker.exists() and marker.read_text()):
+            time.sleep(0.1)
+        pid_text, ppid_text, cwd = marker.read_text().split(" ", 2)
+        pid = int(pid_text)
+        assert int(ppid_text) != probe.pid  # the test process is not the probe's own child
+        probe.kill()
+        probe.wait()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and Path(f"/proc/{pid}").exists():
+            time.sleep(0.1)
+        assert not Path(f"/proc/{pid}").exists()
+    finally:
+        probe.kill()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        # a kill leaves only the throwaway clone folder; remove it here
+        if cwd.startswith("/var/tmp/fix-replay-"):
+            shutil.rmtree(Path(cwd).parent, ignore_errors=True)
+
+
+def test_a_symlinked_tests_folder_gets_no_write_outside_the_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(fix_replay, "TMP_ROOT", str(scratch))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo = new_repo(tmp_path)
+    (repo / "tests").symlink_to(outside)
+    commit(repo, "chore: tests is a link to a folder outside the repo", {})
+    (repo / "tests").unlink()
+    sha = commit(
+        repo,
+        "fix(calc): add adds",
+        {"calc.py": "def add(a, b):\n    return a + b\n", "tests/test_calc.py": TEST_ADD},
+    )
+
+    rows, summary = fix_replay.run(repo, None, None, 60)
+
+    assert list(outside.iterdir()) == []
+    assert kinds(rows) == {sha: "error"}
+    assert rows[0]["reason"] == "tests/test_calc.py is outside the clone on the parent"
+    assert summary["replayed"] == 0
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_symlinked_test_file_gets_no_write_outside_the_clone(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.py"
+    victim.write_text("KEEP = 1\n")
+    repo = new_repo(tmp_path)
+    (repo / "test_calc.py").symlink_to(victim)
+    commit(repo, "chore: a test file is a link to a file outside the repo", {})
+    (repo / "test_calc.py").unlink()
+    sha = commit(
+        repo,
+        "fix(calc): add adds",
+        {"calc.py": "def add(a, b):\n    return a + b\n", "test_calc.py": TEST_ADD},
+    )
+
+    rows, _ = fix_replay.run(repo, None, None, 60)
+
+    assert victim.read_text() == "KEEP = 1\n"
+    assert kinds(rows) == {sha: "error"}
+    assert rows[0]["reason"] == "test_calc.py is outside the clone on the parent"
 
 
 UNITTEST_ADD = (
