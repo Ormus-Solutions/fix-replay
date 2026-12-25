@@ -76,13 +76,16 @@ def fix_commits(repo: Path, since: str | None, limit: int | None) -> list[tuple[
 
 
 def changed_files(repo: Path, sha: str) -> list[tuple[str, str]]:
-    out = git(repo, "show", "--no-renames", "--name-status", "--format=", sha)
-    files = []
-    for line in out.splitlines():
-        status, _, path = line.partition("\t")
-        if status and path:
-            files.append((status[0], path))
-    return files
+    # -z: git gives each path as it is. Without it a name with a non-ASCII letter, a double quote
+    # or a backslash comes quoted, and no file of that name exists.
+    p = subprocess.run(
+        ["git", "-C", str(repo), "show", "--no-renames", "--name-status", "-z", "--format=", sha],
+        capture_output=True,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(f"git show: {os.fsdecode(p.stderr).strip()[:200]}")
+    fields = os.fsdecode(p.stdout).split("\0")
+    return [(status[0], path) for status, path in zip(fields[::2], fields[1::2]) if status and path]
 
 
 def command(runner: str, files: list[str]) -> list[str]:

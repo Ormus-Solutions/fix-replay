@@ -437,3 +437,26 @@ def test_a_path_the_parent_cannot_hold_is_an_error_row_and_the_run_goes_on(
         assert kinds(rows) == {sha: "error", older: "replayed"}, block.__name__
         assert rows[0]["reason"].startswith("cannot write tests/test_ok.py on the parent: ")
         assert "/var/tmp" not in rows[0]["reason"]
+
+
+def test_a_test_file_name_that_git_quotes_is_replayed(tmp_path: Path) -> None:
+    for n, name in enumerate(
+        (
+            "tests/test_calc\u00e9.py",
+            "tests/test ca lc.py",
+            'tests/test_ca"lc.py',
+            "tests/test_ca\\lc.py",
+        )
+    ):
+        (tmp_path / str(n)).mkdir()
+        repo = new_repo(tmp_path / str(n))
+        sha = commit(
+            repo,
+            "fix(calc): add adds",
+            {"calc.py": "def add(a, b):\n    return a + b\n", name: TEST_ADD},
+        )
+
+        assert ("A", name) in fix_replay.changed_files(repo, git(repo, "rev-parse", "HEAD"))
+        rows, _ = fix_replay.run(repo, None, None, 60)
+        assert rows[0]["reason"] == ""
+        assert kinds(rows) == {sha: "replayed"}, name
